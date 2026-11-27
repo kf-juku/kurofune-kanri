@@ -542,6 +542,19 @@ body { font-family: 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif; ba
   white-space: nowrap; font-size: 12px; color: #374151;
 }
 .bulk-card-del-confirm.show { display: block; }
+/* 2026-11-27：×は「画面から外す」だけ。確認文はカードの保存状態に合わせて出し分ける */
+.bulk-card-del-confirm { white-space: normal; width: 300px; line-height: 1.6; }
+.bulk-del-title { font-weight: 700; color: #111827; }
+.bulk-del-note { margin-top: 4px; font-size: 11.5px; color: #475569; }
+.bulk-del-note.warn { color: #b91c1c; font-weight: 700; }
+.bulk-del-note.mid  { color: #9a3412; }
+.bulk-del-btns { margin-top: 8px; display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.bulk-savest { margin-left: auto; font-weight: 800; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.bulk-savest.ok { color: var(--crimson); }
+.bulk-savest.wait { color: #64748b; }
+.bulk-savest.mid { color: #9a3412; }
+.bulk-savest.bad { color: #b91c1c; background: #fef2f2; border: 1px solid #fca5a5; border-radius: 6px; padding: 2px 6px; }
+.bulk-savest button { border: 1px solid #dc2626; background: #fff; color: #b91c1c; border-radius: 5px; padding: 1px 8px; font-size: 11px; cursor: pointer; font-family: inherit; }
 
 /* ===== トースト ===== */
 .toast { position: fixed; bottom: 24px; right: 20px; background: #1f2937; color: white; padding: 10px 18px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 9999; }
@@ -2188,12 +2201,59 @@ function moveBulkCard(mid, dir){
   }
 }
 
+// 2026-11-27 川上さん指示：×は「カードを画面から外す」だけ（サーバーにもシートにも何も送らない）。
+//   「本当に削除しますか？」は記録が消えるように読めたので、文言を「外す」に変え、
+//   そのカードの保存状態（保存済み・保存中・失敗・未保存の入力あり）を確認文に出す。
+function _bulkCardHasInput(mid){
+  var c = document.getElementById('bcontent_'+mid+'_interview');
+  if(c && (c.value||'').trim()) return true;
+  for(var i=0;i<5;i++){
+    var t = document.getElementById('btask_iv_'+mid+'_'+i);
+    if(!t) break;
+    if((t.value||'').trim()) return true;
+  }
+  return false;
+}
+function _bulkDelConfirmHtml(mid){
+  var st = (_bulkSaveState[mid]||{}).st || '';
+  var notes = [];
+  if(st==='fail'){
+    notes.push('<div class="bulk-del-note warn">⚠ この生徒の面談記録はサーバーに保存できていません。外す前に［再送］でサーバーへ送ってください。</div>');
+  } else if(st==='mismatch'){
+    notes.push('<div class="bulk-del-note warn">⚠ この生徒の記録がサーバーと食い違っています。外す前に［再送］でサーバーへ送ってください。</div>');
+  } else if(st==='saving' || st==='checking'){
+    notes.push('<div class="bulk-del-note mid">⏳ いまサーバーの返事を待っています。外しても保存は止まりません。</div>');
+  } else if(st==='unknown'){
+    notes.push('<div class="bulk-del-note mid">保存は受け付けられましたが、サーバーとの照合だけできていません。記録が消えたわけではありません。</div>');
+  } else if(st==='ok'){
+    notes.push('<div class="bulk-del-note">保存した面談記録はサーバーにあります（確認ずみ）。外しても消えません。</div>');
+  }
+  if(_bulkCardHasInput(mid)){
+    notes.push('<div class="bulk-del-note mid">まだ保存していない入力があります。下書きとしてこの端末に残り、同じ日付でこの生徒をもう一度選ぶと戻ります。</div>');
+  }
+  if(!notes.length){
+    notes.push('<div class="bulk-del-note">画面から外すだけです。保存した面談記録は消えません。</div>');
+  }
+  var resend = (st==='fail' || st==='mismatch')
+    ? '<button onclick="bulkResend(&#39;'+mid+'&#39;)" style="background:#fff;color:#b91c1c;border:1.5px solid #dc2626;border-radius:5px;padding:3px 10px;font-size:11px;cursor:pointer;font-weight:700;">再送</button>'
+    : '';
+  return '<div class="bulk-del-title">このカードを画面から外しますか？</div>'
+    + notes.join('')
+    + '<div class="bulk-del-btns">'
+    + resend
+    + '<button onclick="doBulkCardDelete(&#39;'+mid+'&#39;)" style="background:#475569;color:white;border:none;border-radius:5px;padding:3px 12px;font-size:11px;cursor:pointer;">外す</button>'
+    + '<button onclick="cancelBulkCardDelete(&#39;'+mid+'&#39;)" style="background:#f1f5f9;color:#374151;border:1.5px solid #e2e8f0;border-radius:5px;padding:3px 10px;font-size:11px;cursor:pointer;">キャンセル</button>'
+    + '</div>';
+}
 function askBulkCardDelete(mid){
   document.querySelectorAll('.bulk-card-del-confirm.show').forEach(function(el){
     el.classList.remove('show');
   });
   var conf = document.getElementById('bulkDelConfirm_'+mid);
-  if(conf) conf.classList.add('show');
+  if(conf){
+    conf.innerHTML = _bulkDelConfirmHtml(mid);   // 押した時点の状態で作る
+    conf.classList.add('show');
+  }
   setTimeout(function(){
     document.addEventListener('click', function _close(e){
       if(!e.target.closest('.bulk-card-del-wrap')){
@@ -2208,11 +2268,15 @@ function cancelBulkCardDelete(mid){
   if(conf) conf.classList.remove('show');
 }
 function doBulkCardDelete(mid){
+  var st = (_bulkSaveState[mid]||{}).st || '';
+  _writeBulkDraftNow(mid);   // 打ちかけを0.3秒待たずに下書きへ書く（すぐ外すと最後の数文字が落ちるのを防ぐ）
   delete _bulkChecked[mid];
+  saveBulkState();
   var cardEl = document.getElementById('bulkCard_'+mid);
   if(cardEl) cardEl.remove();
   renderBulkSSA();
-  showToast('カードを削除しました');
+  if(st==='fail' || st==='mismatch') showToast('カードを外しました（⚠ この生徒の記録はサーバーに保存できていません）', true);
+  else showToast('カードを画面から外しました（記録は消えていません）');
 }
 
 // ===== データ =====
@@ -4228,18 +4292,22 @@ function clearIvDraft(memberId, date){ try{ localStorage.removeItem(ivDraftKey(m
 // 一括カードの下書き収集＋保存（300msデバウンス）
 function onBulkDraftInput(mid){
   clearTimeout(_ivDraftTimer);
-  _ivDraftTimer = setTimeout(function(){
-    var date = (document.getElementById('bulkDate')||{}).value || '';
-    var cEl = document.getElementById('bcontent_'+mid+'_interview');
-    var lEl = document.getElementById('blabel_'+mid);
-    var tasks=[];
-    for(var i=0;i<5;i++){
-      var tv=document.getElementById('btask_iv_'+mid+'_'+i); if(!tv) break;
-      var td=document.getElementById('btaskdue_iv_'+mid+'_'+i);
-      if((tv.value||'').trim()) tasks.push({content:tv.value, due:td?td.value:''});
-    }
-    writeIvDraft(mid, date, {content:cEl?cEl.value:'', label:lEl?lEl.value:'', tasks:tasks});
-  }, 300);
+  _ivDraftTimer = setTimeout(function(){ _writeBulkDraftNow(mid); }, 300);
+}
+// 2026-11-27：すぐ書く版。カードが画面に無いときは何もしない
+//   （以前はカードを外した直後にタイマーが走ると「空」と見なして下書きを消していた）。
+function _writeBulkDraftNow(mid){
+  var cEl = document.getElementById('bcontent_'+mid+'_interview');
+  if(!cEl) return;
+  var date = (document.getElementById('bulkDate')||{}).value || '';
+  var lEl = document.getElementById('blabel_'+mid);
+  var tasks=[];
+  for(var i=0;i<5;i++){
+    var tv=document.getElementById('btask_iv_'+mid+'_'+i); if(!tv) break;
+    var td=document.getElementById('btaskdue_iv_'+mid+'_'+i);
+    if((tv.value||'').trim()) tasks.push({content:tv.value, due:td?td.value:''});
+  }
+  writeIvDraft(mid, date, {content:cEl.value, label:lEl?lEl.value:'', tasks:tasks});
 }
 // 一括カードに下書きを復元
 function restoreBulkDraft(mid){
@@ -5442,16 +5510,26 @@ function saveOneStudentToGas(m, opts){
       window._memberSaving = false;
       if(!data || !data.success){
         showToast('GAS保存に失敗しました（' + (data&&data.error||'不明') + '）', true);
+        _bulkSetSaveState(m.id, 'fail');
       } else if(!(opts&&opts.skipVerify)){
         // 案1(2026-07-08)：保存直後にサーバー照合。届いていなければ警告。
         // 2026-09-13：GASが savedCheck（書いた行の読み直し）を返すなら、それで照合してGETを省く。
         //   ズレていたときだけ従来の verifyMemberSaved（取り直し＋誤警告防止の2回照合）に落ちる。
         //   savedCheck を返さない旧GASのときも従来どおり動く。
+        // 2026-11-27：面談カードの表示（✅保存済／⚠）を照合の結果で出すため、結果を _bulkSetSaveState に渡す。
+        var _vp = null;
         if(data.savedCheck){
-          if(_memberSaveDiffLite(m, data.savedCheck).length) verifyMemberSaved(m);
+          if(_memberSaveDiffLite(m, data.savedCheck).length) _vp = verifyMemberSaved(m);
+          else _bulkSetSaveState(m.id, 'ok');
         } else {
-          verifyMemberSaved(m);
+          _vp = verifyMemberSaved(m);
         }
+        if(_vp){
+          _bulkSetSaveState(m.id, 'checking');
+          _vp.then(function(r){ _bulkSetSaveState(m.id, r || 'unknown'); });
+        }
+      } else {
+        _bulkSetSaveState(m.id, 'unknown');
       }
       return data;   // 2026-09-13：呼び出し側が成否を見て「保存しました」を出せるようにする
     })
@@ -5459,6 +5537,7 @@ function saveOneStudentToGas(m, opts){
       window._memberSaving = false;
       console.warn('[GAS] 1件保存失敗:', e);
       showToast('GAS保存に失敗しました', true);
+      _bulkSetSaveState(m.id, 'fail');
       return null;
     });
 }
@@ -5567,23 +5646,27 @@ function _fetchMemberSaveDiff(m){
 }
 // 2026-07-14 空振りループ対策：ズレを検知しても即警告せず、0.8秒おいてもう1回だけ確認。2回連続でズレたときだけ赤モーダルを出す。
 // 保存は届いているのに直後の照合1往復だけ食い違う（GAS応答の間欠ズレ）ケースで、「再保存」を押しても繰り返す誤警告を防ぐ。
+// 2026-11-27：結果を Promise で返す（'ok'／'mismatch'／'unknown'）。面談カードの保存表示に使う。
+//   これまでの呼び出し側は戻り値を使っていないので影響しない。
 function verifyMemberSaved(m){
   var url=getGasUrl();
-  if(!url || !m || !m.id) return;
+  if(!url || !m || !m.id) return Promise.resolve('unknown');
   var recheck=function(){
     return new Promise(function(res){ setTimeout(res, 800); }).then(function(){ return _fetchMemberSaveDiff(m); });
   };
-  _fetchMemberSaveDiff(m).then(function(diff1){
-    if(!diff1.length) return;                 // 1回目で一致＝OK（大多数はここで終わる）
+  return _fetchMemberSaveDiff(m).then(function(diff1){
+    if(!diff1.length) return 'ok';            // 1回目で一致＝OK（大多数はここで終わる）
     return recheck().then(function(diff2){
-      if(diff2.length) showMemberSaveWarning(m, diff2);   // 2回連続でズレたときだけ警告
+      if(diff2.length){ showMemberSaveWarning(m, diff2); return 'mismatch'; }   // 2回連続でズレたときだけ警告
+      return 'ok';
     });
   }).catch(function(){
     // 1回目が通信/解析失敗：もう一度だけ試す。
     // 2026-09-20：2回ともダメでも赤モーダルは出さない。通信が落ちただけで
     //   「サーバーに反映されていません」と言い切るのは嘘になる（記録は消えていない）。
-    recheck().then(function(diff2){
-      if(diff2.length) showMemberSaveWarning(m, diff2);
+    return recheck().then(function(diff2){
+      if(diff2.length){ showMemberSaveWarning(m, diff2); return 'mismatch'; }
+      return 'ok';
     }).catch(function(){
       if(_dtIvSyncFor && m && _dtIvSyncFor === m.id){
         dtIvStatus('warn', '… サーバーに確認できませんでした（'+_dtHhmm()+'）。記録が消えたわけではありません。'
@@ -5591,6 +5674,7 @@ function verifyMemberSaved(m){
       } else {
         showToast('サーバーに確認できませんでした（記録が消えたわけではありません）', true);
       }
+      return 'unknown';
     });
   });
 }
@@ -7415,7 +7499,8 @@ function renderBulkSSA(){
     if(isSaved){
       var ss = document.createElement('span');
       ss.className = 'bulk-ssa-saved-mark';
-      ss.textContent = '✅';
+      ss.id = 'bssamark_'+m.id;
+      ss.textContent = _bulkSsaMark(m.id);   // 2026-11-27：押しただけでは✅にしない
       label.appendChild(ss);
     }
     el.appendChild(label);
@@ -7479,10 +7564,68 @@ function buildHistRight(memberId, items, isIv){
   return html;
 }
 
+// ===== 面談カードの保存状態（2026-11-27） =====
+// 以前は保存ボタンを押した瞬間に「✅ 保存済」を出していたので、サーバーへの保存が失敗しても保存済みに見えていた。
+// いまはサーバーの返事と照合の結果で出す。st: saving / checking / ok / unknown / mismatch / fail
+var _bulkSaveState = {};
+function _bulkHm(t){ var d=new Date(t||Date.now()); return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2); }
+function _bulkSaveBadgeHtml(mid){
+  var o = _bulkSaveState[mid];
+  if(!o) return '';
+  var rs = '<button onclick="bulkResend(&#39;'+mid+'&#39;)">再送</button>';
+  if(o.st==='saving')   return '⏳ 保存中';
+  if(o.st==='checking') return '⏳ サーバー確認中';
+  if(o.st==='ok')       return '✅ 保存済（'+_bulkHm(o.at)+' サーバー確認）';
+  if(o.st==='unknown')  return '△ 送信済み・サーバー照合できず';
+  if(o.st==='mismatch') return '⚠ サーバーと食い違い '+rs;
+  if(o.st==='fail')     return '⚠ 保存できていません '+rs;
+  return '';
+}
+function _bulkSaveBadgeClass(mid){
+  var st = (_bulkSaveState[mid]||{}).st;
+  if(st==='ok') return 'ok';
+  if(st==='saving' || st==='checking') return 'wait';
+  if(st==='unknown') return 'mid';
+  if(st==='mismatch' || st==='fail') return 'bad';
+  return '';
+}
+// saveOneStudentToGas から呼ばれる。面談カードで保存した生徒だけ表示を更新する（カードは描き直さない＝入力中の文字を消さない）
+function _bulkSetSaveState(mid, st){
+  if(!mid || !_bulkSaveState[mid]) return;
+  _bulkSaveState[mid] = { st: st, at: Date.now() };
+  var el = document.getElementById('bsavest_'+mid);
+  if(el){ el.className = 'bulk-savest ' + _bulkSaveBadgeClass(mid); el.innerHTML = _bulkSaveBadgeHtml(mid); }
+  var mk = document.getElementById('bssamark_'+mid);
+  if(mk) mk.textContent = _bulkSsaMark(mid);
+  var conf = document.getElementById('bulkDelConfirm_'+mid);
+  if(conf && conf.classList.contains('show')) conf.innerHTML = _bulkDelConfirmHtml(mid);
+}
+function _bulkSsaMark(mid){
+  var st = (_bulkSaveState[mid]||{}).st;
+  if(st==='ok') return '✅';
+  if(st==='mismatch' || st==='fail') return '⚠';
+  if(st==='saving' || st==='checking') return '⏳';
+  if(st==='unknown') return '△';
+  return '';
+}
+function bulkResend(mid){
+  var m = _members.find(function(x){ return x.id===mid; });
+  if(!m) return;
+  _bulkSaveState[mid] = _bulkSaveState[mid] || {};
+  _bulkSetSaveState(mid, 'saving');
+  saveOneStudentToGas(m).then(function(res){
+    if(res && res.success && (_bulkSaveState[mid]||{}).st==='ok') showToast(m.name+'をサーバーに保存しました');
+  });
+}
+
 // ===== カード描画 =====
 function renderBulkCards(){
-  var checked = getBulkFiltered().filter(function(m){ return _bulkChecked[m.id]; });
+  // 2026-11-27 川上さん指示：上の絞り込みは「選ぶ一覧」にだけ効かせる。カードは選んだ生徒を全員出す
+  //   （以前は getBulkFiltered() で絞っていたので、絞り込みを変えると選んだ生徒のカードが消えていた）。
+  var checked = _members.filter(function(m){ return _bulkChecked[m.id]; });
   var el      = document.getElementById('bulkCards');
+  // 描き直す前に、いま出ているカードの打ちかけを下書きへ書く（描き直しで最後の数文字が落ちないように）
+  if(el) el.querySelectorAll('.bulk-card').forEach(function(c){ _writeBulkDraftNow(c.id.replace(/^bulkCard_/,'')); });
   if(!checked.length){ el.innerHTML=''; return; }
   el.innerHTML = checked.map(function(m){ return buildBulkCard(m); }).join('');
   // draggable属性を付与
@@ -7550,16 +7693,12 @@ function buildBulkCard(m){
       +(m.classroom==='北久里浜'?' cls-kk':m.classroom==='久里浜'?' cls-kr':'')+'">'
       +esc(m.classroom)+'</span>':'')
     +buildBulkCardKomaBadges(m)
-    +(saved?'<span style="margin-left:auto;color:var(--crimson);font-weight:800;font-size:12px;">✅ 保存済</span>':'<span style="margin-left:auto;"></span>')
+    +'<span class="bulk-savest '+_bulkSaveBadgeClass(mid)+'" id="bsavest_'+mid+'">'+_bulkSaveBadgeHtml(mid)+'</span>'
     +'<button class="bulk-card-op-btn" title="上へ" onclick="moveBulkCard(&#39;'+mid+'&#39;,-1)">▲</button>'
     +'<button class="bulk-card-op-btn" title="下へ" onclick="moveBulkCard(&#39;'+mid+'&#39;  ,1)">▼</button>'
     +'<div class="bulk-card-del-wrap">'
-    +'<button class="bulk-card-op-btn del" title="削除" onclick="askBulkCardDelete(&#39;'+mid+'&#39;)">×</button>'
-    +'<div class="bulk-card-del-confirm" id="bulkDelConfirm_'+mid+'">'
-    +'<span>本当に削除しますか？</span>'
-    +'<button onclick="doBulkCardDelete(&#39;'+mid+'&#39;)" style="margin-left:8px;background:#ef4444;color:white;border:none;border-radius:5px;padding:3px 10px;font-size:11px;cursor:pointer;">削除</button>'
-    +'<button onclick="cancelBulkCardDelete(&#39;'+mid+'&#39;)" style="margin-left:4px;background:#f1f5f9;color:#374151;border:1.5px solid #e2e8f0;border-radius:5px;padding:3px 10px;font-size:11px;cursor:pointer;">キャンセル</button>'
-    +'</div>'
+    +'<button class="bulk-card-op-btn del" title="このカードを画面から外す（記録は消えません）" onclick="askBulkCardDelete(&#39;'+mid+'&#39;)">×</button>'
+    +'<div class="bulk-card-del-confirm" id="bulkDelConfirm_'+mid+'"></div>'
     +'</div>'
     +'</div>'
     +'<div class="bulk-card-body">'
@@ -7771,6 +7910,7 @@ function saveBulkRecord(memberId){
   });
 
   _bulkSaved[memberId] = true;
+  _bulkSaveState[memberId] = { st:'saving', at:Date.now() };   // 2026-11-27：結果は saveOneStudentToGas が書き換える
   clearIvDraft(memberId, date); // 本保存できたので下書きを消す（2026-06-24）
   saveToCache();
   // 2026-09-13：GASの書き込みが終わるまでボタンを押せなくし、終わってから「保存しました」を出す。
@@ -7783,7 +7923,7 @@ function saveBulkRecord(memberId){
   saveOneStudentToGas(m).then(function(res){
     var b = document.getElementById('bsavebtn_'+memberId);
     if(b){ b.disabled = false; b.innerHTML = _bsbHtml; }
-    if(res && res.success) showToast(m.name+'に保存しました');
+    if(res && res.success && (_bulkSaveState[memberId]||{}).st==='ok') showToast(m.name+'に保存しました（サーバー確認ずみ）');
   });
   renderTasks();
   // フォームリセット
