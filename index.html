@@ -4652,11 +4652,28 @@ function toggleAllBulkHist(){
       e.target.style.minHeight = EXPANDED;
     }
   });
+  // 2026-11-27 川上さん報告「保存ボタンが一発で押せない」：保存ボタンを押し下げた瞬間に欄が縮み、
+  //   ボタンが約78px上へずれて、離した位置がボタンの外になっていた（約束事の欄も同じ）。
+  //   文字が入っている間は縮めない。空でも同じカードの中へ移るときは縮めない。
   document.addEventListener('focusout', function(e){
-    if(e.target.tagName === 'TEXTAREA' && e.target.closest('.bulk-card-left')){
-      e.target.style.height = COMPACT;
-      e.target.style.minHeight = COMPACT;
+    var ta = e.target;
+    if(ta.tagName === 'TEXTAREA' && ta.closest('.bulk-card-left')){
+      if((ta.value||'').trim()) return;
+      var card = ta.closest('.bulk-card');
+      if(card && e.relatedTarget && card.contains(e.relatedTarget)) return;
+      ta.style.height = COMPACT;
+      ta.style.minHeight = COMPACT;
     }
+  });
+  // 保存したあと欄が空になって、ほかを押したときに縮むようにする（文字があって縮めなかった欄の後始末）
+  document.addEventListener('focusin', function(e){
+    document.querySelectorAll('.bulk-card-left textarea').forEach(function(ta){
+      if(ta === e.target || ta === document.activeElement) return;
+      if((ta.value||'').trim()) return;
+      var card = ta.closest('.bulk-card');
+      if(card && card.contains(e.target)) return;
+      if(ta.style.height !== COMPACT){ ta.style.height = COMPACT; ta.style.minHeight = COMPACT; }
+    });
   });
 })();
 
