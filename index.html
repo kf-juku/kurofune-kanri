@@ -2146,9 +2146,18 @@ var _dragSrcEl = null;
 function initBulkDrag(){
   var container = document.getElementById('bulkCards');
   if(!container) return;
+  // 2026-11-28：カードを作り直すたびに呼ばれ、同じ処理が何重にも登録されていた。1回だけにする
+  if(container._bulkDragBound) return;
+  container._bulkDragBound = true;
 
+  // 2026-11-28：dragstart の e.target はカード自身（draggable の要素）なので、つまみ（⠿）から始めたかを
+  //   e.target で見ると必ず外れ、ドラッグが一度も効いていなかった。押した場所を pointerdown で覚えて判定する。
+  var _bulkGripDown = false;
+  container.addEventListener('pointerdown', function(e){
+    _bulkGripDown = !!(e.target.closest && e.target.closest('.bulk-card-drag-handle'));
+  }, true);
   container.addEventListener('dragstart', function(e){
-    if(!e.target.closest('.bulk-card-drag-handle')){ e.preventDefault(); return; }
+    if(!_bulkGripDown){ e.preventDefault(); return; }
     var card = e.target.closest('.bulk-card');
     if(!card) return;
     _dragSrcId = card.id.replace('bulkCard_','');
@@ -2185,6 +2194,7 @@ function initBulkDrag(){
       container.insertBefore(_dragSrcEl, card.nextSibling);
     }
     card.classList.remove('drag-over');
+    _bulkOrderFromDom();
   });
 }
 
@@ -2199,6 +2209,31 @@ function moveBulkCard(mid, dir){
   } else if(dir === 1 && idx < cards.length - 1){
     container.insertBefore(card, cards[idx + 2] || null);
   }
+  _bulkOrderFromDom();
+}
+
+// ===== 面談カードの並び順（2026-11-28 川上さん指示） =====
+// カードは「選んだ順」に並べる。▲▼・ドラッグで並べ替えた順も覚える。
+// 覚えるのは画面を開いている間だけ（端末には残さない＝川上さん「画面上だけでいい」）。
+// 読み込み直したあと、前から選んであった生徒は会員データの並びで出る。
+var _bulkOrder = [];
+function _bulkOrderSync(){
+  _bulkOrder = _bulkOrder.filter(function(id){ return _bulkChecked[id]; });
+  var have = {}; _bulkOrder.forEach(function(id){ have[id] = true; });
+  _members.forEach(function(m){ if(_bulkChecked[m.id] && !have[m.id]){ _bulkOrder.push(m.id); have[m.id] = true; } });
+}
+function _bulkOrderAdd(id){
+  _bulkOrder = _bulkOrder.filter(function(x){ return x !== id; });
+  _bulkOrder.push(id);
+}
+function _bulkOrderRemove(id){
+  _bulkOrder = _bulkOrder.filter(function(x){ return x !== id; });
+}
+function _bulkOrderFromDom(){
+  var c = document.getElementById('bulkCards'); if(!c) return;
+  var dom = Array.from(c.querySelectorAll('.bulk-card')).map(function(el){ return el.id.replace(/^bulkCard_/,''); });
+  var inDom = {}; dom.forEach(function(id){ inDom[id] = true; });
+  _bulkOrder = dom.concat(_bulkOrder.filter(function(id){ return !inDom[id]; }));
 }
 
 // 2026-11-27 川上さん指示：×は「カードを画面から外す」だけ（サーバーにもシートにも何も送らない）。
@@ -2271,6 +2306,7 @@ function doBulkCardDelete(mid){
   var st = (_bulkSaveState[mid]||{}).st || '';
   _writeBulkDraftNow(mid);   // 打ちかけを0.3秒待たずに下書きへ書く（すぐ外すと最後の数文字が落ちるのを防ぐ）
   delete _bulkChecked[mid];
+  _bulkOrderRemove(mid);
   saveBulkState();
   var cardEl = document.getElementById('bulkCard_'+mid);
   if(cardEl) cardEl.remove();
@@ -4646,34 +4682,54 @@ function toggleAllBulkHist(){
 (function(){
   var COMPACT = '52px';
   var EXPANDED = '130px';
+  // 2026-11-28：縮めるのは、押したボタンを離した後にする。
+  //   押している最中にカードの高さが変わると、その下のボタンがずれてクリックが消える
+  //   （2026-11-27 の「保存ボタンが一発で押せない」。同日に足した後始末の処理がほかのカードの欄を
+  //   押した瞬間に縮めて、同じ症状を作っていた）。
+  var pressing = false, pending = [];
+  function applyCompact(ta){
+    if(!document.body.contains(ta)) return;
+    if(ta === document.activeElement) return;
+    if((ta.value||'').trim()) return;
+    ta.style.height = COMPACT;
+    ta.style.minHeight = COMPACT;
+  }
+  function shrinkLater(ta){
+    if(pressing){ if(pending.indexOf(ta) < 0) pending.push(ta); return; }
+    applyCompact(ta);
+  }
+  document.addEventListener('pointerdown', function(){ pressing = true; }, true);
+  function release(){
+    setTimeout(function(){          // click が先に届いてから縮める
+      pressing = false;
+      var list = pending; pending = [];
+      list.forEach(applyCompact);
+    }, 0);
+  }
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
   document.addEventListener('focusin', function(e){
     if(e.target.tagName === 'TEXTAREA' && e.target.closest('.bulk-card-left')){
       e.target.style.height = EXPANDED;
       e.target.style.minHeight = EXPANDED;
     }
+    // 広げたまま空になった欄の後始末。広げた欄（130px）だけが対象。何もしていない欄は触らない
+    document.querySelectorAll('.bulk-card-left textarea').forEach(function(ta){
+      if(ta === e.target || ta.style.height !== EXPANDED) return;
+      var card = ta.closest('.bulk-card');
+      if(card && card.contains(e.target)) return;
+      shrinkLater(ta);
+    });
   });
-  // 2026-11-27 川上さん報告「保存ボタンが一発で押せない」：保存ボタンを押し下げた瞬間に欄が縮み、
-  //   ボタンが約78px上へずれて、離した位置がボタンの外になっていた（約束事の欄も同じ）。
-  //   文字が入っている間は縮めない。空でも同じカードの中へ移るときは縮めない。
+  // 2026-11-27：文字が入っている間は縮めない。空でも同じカードの中へ移るときは縮めない。
   document.addEventListener('focusout', function(e){
     var ta = e.target;
     if(ta.tagName === 'TEXTAREA' && ta.closest('.bulk-card-left')){
       if((ta.value||'').trim()) return;
       var card = ta.closest('.bulk-card');
       if(card && e.relatedTarget && card.contains(e.relatedTarget)) return;
-      ta.style.height = COMPACT;
-      ta.style.minHeight = COMPACT;
+      shrinkLater(ta);
     }
-  });
-  // 保存したあと欄が空になって、ほかを押したときに縮むようにする（文字があって縮めなかった欄の後始末）
-  document.addEventListener('focusin', function(e){
-    document.querySelectorAll('.bulk-card-left textarea').forEach(function(ta){
-      if(ta === e.target || ta === document.activeElement) return;
-      if((ta.value||'').trim()) return;
-      var card = ta.closest('.bulk-card');
-      if(card && card.contains(e.target)) return;
-      if(ta.style.height !== COMPACT){ ta.style.height = COMPACT; ta.style.minHeight = COMPACT; }
-    });
   });
 })();
 
@@ -7192,7 +7248,7 @@ var SM_BULK_STATE_KEY='sm_bulk_state';
 function saveBulkState(){try{var dt=(document.getElementById('bulkDate')||{}).value||'';localStorage.setItem(SM_BULK_STATE_KEY,JSON.stringify({checked:_bulkChecked,filter:_bulkFilter,date:dt}));}catch(e){}}
 function loadBulkState(){try{var raw=localStorage.getItem(SM_BULK_STATE_KEY);if(!raw)return null;var st=JSON.parse(raw);return (st&&typeof st==='object')?st:null;}catch(e){return null;}}
 function clearBulkState(){try{localStorage.removeItem(SM_BULK_STATE_KEY);}catch(e){}}
-function clearBulkSelection(){_bulkChecked={};_bulkSaved={};_bulkFilter={course:[],classroom:[],grade:[],youbi:[],time:[],option:[]};document.getElementById('bulkDate').value=dateToStr(new Date());clearBulkState();renderBulkChips();renderBulkSSA();showToast('選択と絞り込みをクリアしました');}
+function clearBulkSelection(){_bulkChecked={};_bulkOrder=[];_bulkSaved={};_bulkFilter={course:[],classroom:[],grade:[],youbi:[],time:[],option:[]};document.getElementById('bulkDate').value=dateToStr(new Date());clearBulkState();renderBulkChips();renderBulkSSA();showToast('選択と絞り込みをクリアしました');}
 
 function initBulkTab(){
   var st = loadBulkState();
@@ -7526,18 +7582,19 @@ function renderBulkSSA(){
 }
 
 function toggleBulkCheck(id){
-  if(_bulkChecked[id]) delete _bulkChecked[id];
-  else _bulkChecked[id] = true;
+  if(_bulkChecked[id]){ delete _bulkChecked[id]; _bulkOrderRemove(id); }
+  else { _bulkChecked[id] = true; _bulkOrderAdd(id); }   // 選んだ生徒は一番下に足す
   saveBulkState();
   renderBulkSSA();
 }
 function bulkCheckAll(){
-  getBulkFiltered().forEach(function(m){ _bulkChecked[m.id]=true; });
+  getBulkFiltered().forEach(function(m){ if(!_bulkChecked[m.id]){ _bulkChecked[m.id]=true; _bulkOrderAdd(m.id); } });
   saveBulkState();
   renderBulkSSA();
 }
 function bulkUncheckAll(){
   _bulkChecked={};
+  _bulkOrder=[];
   saveBulkState();
   renderBulkSSA();
 }
@@ -7639,7 +7696,10 @@ function bulkResend(mid){
 function renderBulkCards(){
   // 2026-11-27 川上さん指示：上の絞り込みは「選ぶ一覧」にだけ効かせる。カードは選んだ生徒を全員出す
   //   （以前は getBulkFiltered() で絞っていたので、絞り込みを変えると選んだ生徒のカードが消えていた）。
-  var checked = _members.filter(function(m){ return _bulkChecked[m.id]; });
+  // 2026-11-28：並びは _bulkOrder（選んだ順・手で並べ替えた順）
+  _bulkOrderSync();
+  var _byId = {}; _members.forEach(function(m){ _byId[m.id] = m; });
+  var checked = _bulkOrder.map(function(id){ return _byId[id]; }).filter(Boolean);
   var el      = document.getElementById('bulkCards');
   // 描き直す前に、いま出ているカードの打ちかけを下書きへ書く（描き直しで最後の数文字が落ちないように）
   if(el) el.querySelectorAll('.bulk-card').forEach(function(c){ _writeBulkDraftNow(c.id.replace(/^bulkCard_/,'')); });
