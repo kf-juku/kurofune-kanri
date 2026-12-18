@@ -499,6 +499,20 @@ body { font-family: 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif; ba
 .sib-del { border:1px solid var(--border); background:white; border-radius:6px; height:28px; min-width:28px; cursor:pointer; color:var(--text-muted); }
 .sib-add { align-self:flex-start; border:1.5px dashed var(--border); background:white; border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; color:var(--text-muted); }
 .sib-hint { font-size:11px; color:var(--text-light); margin-top:4px; }
+/* 2026-12-17 面談カードで兄弟・指導方針をその場で直す（モック 20261217） */
+.bpol-view, .bsib-view { cursor:pointer; }
+.bpol-view:hover { background:#fef9c3; }
+.bsib-view:hover { background:#f1f5f9; border-radius:5px; }
+.bulk-policy.empty { color:#a16207; }
+.bpol-pen { font-size:11px; color:var(--text-light); font-weight:400; margin-left:4px; }
+.card-ed { border:1.5px solid #fbbf24; border-radius:8px; padding:8px; background:#fffbeb; display:flex; flex-direction:column; gap:6px; }
+.card-ed.sib { border-color:#cbd5e1; background:#f8fafc; margin:4px 0; }
+.card-ed-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.card-ed-save { background:var(--crimson); color:white; border:1px solid var(--crimson); border-radius:7px; padding:4px 14px; font-size:12px; font-weight:700; cursor:pointer; }
+.card-ed-save:disabled { opacity:.6; cursor:default; }
+.card-ed-cancel { background:white; border:1px solid var(--border); border-radius:7px; padding:4px 12px; font-size:12px; cursor:pointer; }
+.card-ed-st, .card-ed-msg { font-size:11px; font-weight:700; }
+.card-ed-ok { font-size:11px; color:#15803d; margin-top:2px; }
 /* タスク行 */
 .bulk-task-section { display:flex; flex-direction:column; gap:4px; }
 .bulk-task-header { font-size:11px; font-weight:800; color:#92400e; letter-spacing:0.04em; padding:2px 0; }
@@ -2502,12 +2516,15 @@ function sibDel(btn){
   sibChanged(ed);
 }
 // 問い合わせカードの中なら、ほかの欄と同じく自動で保存する。モーダル・会員詳細は保存ボタンで読む
-function sibChanged(el){ var card = el.closest ? el.closest('.iq-card') : null; if(card) saveIqCardAuto(card); }
+function sibChanged(el){
+  var card = el.closest ? el.closest('.iq-card') : null; if(card) saveIqCardAuto(card);
+  var ce = el.closest ? el.closest('.card-ed.sib') : null; if(ce) cardSibRenderState(ce.id.replace(/^bsibed_/, ''));   // 2026-12-17
+}
 // 面談カードの1行（年上から）
 function siblingRowHtml(m){
   var lab = '<span class="bi-lab">👪 兄弟</span>';
   var l = sibList(m && m.siblings);
-  if(!l.length) return lab+'<span class="bi-faint">未入力（入会時・面談で聞いたら会員詳細に入れる）</span>';
+  if(!l.length) return lab+'<span class="bi-faint">未入力（押すと入れられます）</span>';
   return lab + l.map(function(sb){ return { sb: sb, g: sibGradeNow(sb) }; })
     .sort(function(a, b){ return SIB_GRADES.indexOf(b.g) - SIB_GRADES.indexOf(a.g); })
     .map(function(x){ return '<span class="bi-item">'+esc((x.sb.rel || '')+(x.sb.name ? ' '+x.sb.name : '')+(x.g ? '・'+x.g : '')+sibStatusLabel(x.sb))+'</span>'; })
@@ -2851,6 +2868,15 @@ function updateListFilterChips(){
 
 // ===== 詳細パネル =====
 function openDetail(idx){
+  // 2026-12-17 川上さん【質問B】ア：同じ生徒の兄弟・指導方針を開けるのは1か所だけ。
+  //   「開いているか」は覚えた印ではなく、いま画面にある入力欄で決める（川上さん 14:14「開いていたキャッシュを、現在開いてると誤認して入力できないこと」が嫌）。
+  //   書きかけが無ければ、面談カードの入力欄を閉じて会員詳細を開く。書きかけがあるときだけ止める。
+  var _om = _members[idx];
+  if(_om && cardEditing_(_om.id)){
+    if(cardPolDirty_(_om.id) || cardSibDirty_(_om.id)){ showToast('面談カードで「'+(_om.name||'')+'」の兄弟・指導方針を直している途中です（先に［保存］か［やめる］を押してください）', true); return; }
+    if(cardPolEl_(_om.id)) cardPolClose(_om.id, true);
+    if(cardSibEl_(_om.id)) cardSibClose(_om.id, true);
+  }
   _detailIdx=idx;
   _detailIsDirty = false;
   setTimeout(function(){
@@ -5677,7 +5703,21 @@ function filesLoadThumbnails(m) {
     });
 }
 
+// 2026-12-17 川上さん（14:22「兄弟、指導方針、面談記録、タスク　保存が独立してる？」）：
+//   面談カードから兄弟も保存できるようになり、同じ生徒の「生徒まるごとの保存」が短い間に2本飛ぶことがある
+//   （面談記録の保存の直後に兄弟の保存など）。先に送った方が後から着くと、古い中身で上書きされる。
+//   → 同じ生徒の保存は1本ずつ順に送る。送る中身はその時点の最新（送る直前に JSON にする）。入力は止めない。
+//   前の保存が返ってこないときに後ろが止まり続けないよう、20秒で待つのをやめて送る。
+var _studentSaveChain = {};
 function saveOneStudentToGas(m, opts){
+  if(!m || !m.id) return _saveOneStudentToGasNow(m, opts);
+  var k = m.id, prev = _studentSaveChain[k] || Promise.resolve();
+  var waitPrev = Promise.race([prev, new Promise(function(r){ setTimeout(r, 20000); })]);
+  var p = waitPrev.then(function(){ return _saveOneStudentToGasNow(m, opts); });
+  _studentSaveChain[k] = p.then(function(){}, function(){});
+  return p;
+}
+function _saveOneStudentToGasNow(m, opts){
   var url=getGasUrl();
   if(!url || !m) return Promise.resolve();
   var fd=new FormData();
@@ -7822,8 +7862,11 @@ function renderBulkCards(){
   var el      = document.getElementById('bulkCards');
   // 描き直す前に、いま出ているカードの打ちかけを下書きへ書く（描き直しで最後の数文字が落ちないように）
   if(el) el.querySelectorAll('.bulk-card').forEach(function(c){ _writeBulkDraftNow(c.id.replace(/^bulkCard_/,'')); });
-  if(!checked.length){ el.innerHTML=''; return; }
+  // 2026-12-17：面談カードで開いている兄弟・指導方針の入力欄は、描き直したあとに中身ごと開き直す
+  var _keep = cardEdCollect_();
+  if(!checked.length){ el.innerHTML=''; cardEdRestore_(_keep); return; }
   el.innerHTML = checked.map(function(m){ return buildBulkCard(m); }).join('');
+  cardEdRestore_(_keep);
   // draggable属性を付与
   el.querySelectorAll('.bulk-card').forEach(function(card){
     card.setAttribute('draggable','true');
@@ -7861,7 +7904,7 @@ function buildBulkCard(m){
   // 面談記録ペイン
   var labelOpts=['入会前','春面談','夏面談','冬面談','その他'];
   var ivLeft = '<div class="bulk-mode-pane bulk-pane-interview" id="bpane_'+mid+'_interview">'
-    +policyHtml
+    +'<div id="bpolwrap_'+mid+'">'+polCardViewHtml(m)+'</div>'   // 2026-12-17：押すとその場で直せる
     +'<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">'
     +'<select class="form-select" id="blabel_'+mid+'" style="width:auto;flex-shrink:0;font-size:12px;" onchange="onBulkDraftInput(\''+mid+'\')">'
     +labelOpts.map(function(l){ return '<option>'+l+'</option>'; }).join('')
@@ -7899,7 +7942,7 @@ function buildBulkCard(m){
     +'</div>'
     +'<div class="bulk-info" id="binfo_'+mid+'">'
     +'<div class="bi-row" id="bnext_'+mid+'">'+nextLessonRowHtml(m)+'</div>'
-    +'<div class="bi-row">'+siblingRowHtml(m)+'</div>'
+    +'<div id="bsibwrap_'+mid+'">'+sibCardViewHtml(m)+'</div>'   // 2026-12-17：押すとその場で直せる
     +'</div>'
     +'<div class="bulk-card-body">'
     +'<div class="bulk-card-left"><div class="bulk-card-content">'+ivLeft+'</div>'+saveBtn+'</div>'
@@ -7955,6 +7998,168 @@ function nextLessonRowHtml(m){
       +esc(String(x.time||'').split('〜')[0])+'〜 '+esc(x.type+cr)+'</span>';
   });
   return lab+items.join('<span class="bi-sep">・</span>')+note;
+}
+
+// ===== 面談カードで兄弟・指導方針を直す（2026-12-17）=====
+// 川上さん（修正メモ 2026-12-12）：「面談カード上でも兄弟の登録ができるようにしてほしい。編集と登録。
+//   あと、面談カード上にも方針を…いつでも見れるように。かつ、編集で加筆修正できるようにしてほしい」
+// 12-17 14:07【質問A】ア：それぞれに［保存］（面談記録の［💾 保存］とは別）。「保存経路が複数できるから正しく保存できるようにして」
+//   → 新しい保存の方法は作らない。指導方針は会員詳細と同じ polPush（食い違いの合体・照合つき）、兄弟は saveOneStudentToGas（照合つき）。
+// 14:14【質問B】ア：同じ生徒を開けるのは1か所だけ。「開いているか」はいま画面にある入力欄（DOM）と会員詳細の表示で毎回決める（印を覚えない）。
+var _polCardKey = '';      // 面談カードで指導方針の入力欄を開いている生徒（入力欄が画面にあるときだけ意味を持つ）
+var _cardSibOrig = {};     // 面談カードで兄弟を開いたときの中身（やめたときに戻すためだけ。開いているかの判定には使わない）
+function detailOpenFor_(key){
+  var p = document.getElementById('detailPanel'); if(!p || !p.classList.contains('show')) return false;
+  var m = (_detailIdx != null) ? _members[_detailIdx] : null; return !!(m && m.id === key);
+}
+function cardPolEl_(key){ return key ? document.getElementById('bpol_'+key) : null; }
+function cardSibEl_(key){ return key ? document.getElementById('sibed_card_'+key) : null; }
+function cardEditing_(key){ return !!(cardPolEl_(key) || cardSibEl_(key)); }
+function cardPolDirty_(key){
+  var el = cardPolEl_(key); if(!el) return false;
+  var m = polFindMember(key) || {};
+  var sv = (_polServer[key] != null) ? _polServer[key] : normNlJs_(m.policyMemo || '');
+  return normNlJs_(el.value) !== sv || !!_polInflight[key] || !!_polUnsaved[key];
+}
+function cardSibDirty_(key){
+  if(!cardSibEl_(key)) return false;
+  var orig = _cardSibOrig[key] || (polFindMember(key) || {}).siblings;
+  return sibKey(sibRead('card_'+key)) !== sibKey(orig);
+}
+
+// --- 指導方針 ---
+function polCardViewHtml(m){
+  var has = !!String(m.policyMemo || '').trim();
+  var ok = (_polOkAt[m.id] && !_polUnsaved[m.id]) ? '<div class="card-ed-ok">✓ サーバーと同じ（'+esc(_polOkAt[m.id])+' 確認）</div>' : '';
+  return '<div class="bulk-policy bpol-view'+(has ? '' : ' empty')+'" onclick="cardPolOpen(\''+m.id+'\')" title="押すと直せます">'
+    +'<div class="bulk-policy-label">📋 指導方針<span class="bpol-pen">✎</span></div>'
+    +(has ? esc(m.policyMemo).replace(/\n/g, '<br>') : '未記入（押すと書けます）')+ok+'</div>';
+}
+function polCardEditHtml(id, text){
+  return '<div class="card-ed">'
+    +'<div class="bulk-policy-label">📋 指導方針</div>'
+    +'<textarea class="form-textarea" id="bpol_'+id+'" rows="3" oninput="polRenderState(\''+id+'\')">'+esc(text)+'</textarea>'
+    +'<div class="card-ed-bar"><button type="button" class="card-ed-save" onclick="cardPolSave(\''+id+'\')">保存</button>'
+    +'<button type="button" class="card-ed-cancel" onclick="cardPolClose(\''+id+'\')">やめる</button>'
+    +'<span class="card-ed-st" id="bpolst_'+id+'"></span><span class="card-ed-msg" id="bpolmsg_'+id+'"></span></div></div>';
+}
+function cardPolOpen(id){
+  var m = polFindMember(id), w = document.getElementById('bpolwrap_'+id); if(!m || !w) return;
+  if(detailOpenFor_(id)){ showToast('会員詳細で開いています。会員詳細を閉じてから直してください', true); return; }
+  // 面談カードで指導方針を開けるのは1人ずつ（保存の仕組みが入力欄を1つずつ見るため）
+  if(_polCardKey && _polCardKey !== id && cardPolEl_(_polCardKey)){
+    if(cardPolDirty_(_polCardKey)){ showToast('ほかの生徒の指導方針を直している途中です（先に［保存］か［やめる］を押してください）', true); return; }
+    cardPolClose(_polCardKey, true);
+  }
+  _polCardKey = id;
+  w.innerHTML = polCardEditHtml(id, m.policyMemo || '');
+  polInitKey_(m);
+  var ta = cardPolEl_(id); if(ta) ta.focus();
+}
+function cardPolSave(id){
+  if(!cardPolEl_(id)) return;
+  polPush(id);
+  // 送り終えて、サーバーと同じになったら閉じる。届かなかったら開いたまま（⚠ が出ている）
+  var t0 = Date.now();
+  (function wait(){
+    if(!cardPolEl_(id) || _polCardKey !== id) return;
+    if(_polInflight[id] || _polPending[id]){ if(Date.now() - t0 < 70000) setTimeout(wait, 300); return; }
+    if(!_polUnsaved[id] && normNlJs_(cardPolEl_(id).value) === _polServer[id]) cardPolClose(id, true);
+  })();
+}
+function cardPolClose(id, force){
+  if(_polInflight[id] || _polPending[id]){ showToast('指導方針を保存しています。終わってから閉じてください', true); return; }
+  if(!force && cardPolDirty_(id) && !confirm('指導方針の書きかけを捨てますか？（保存していない分は消えます）')) return;
+  if(!force) _polUnsaved[id] = false;
+  if(_polCardKey === id) _polCardKey = '';
+  var w = document.getElementById('bpolwrap_'+id), m = polFindMember(id);
+  if(w && m) w.innerHTML = polCardViewHtml(m);
+}
+
+// --- 兄弟 ---
+function sibCardViewHtml(m){
+  return '<div class="bi-row bsib-view" onclick="cardSibOpen(\''+m.id+'\')" title="押すと直せます">'+siblingRowHtml(m)+'<span class="bpol-pen">✎</span></div>';
+}
+function sibCardEditHtml(id, arr){
+  return '<div class="card-ed sib" id="bsibed_'+id+'">'
+    +'<span class="bi-lab">👪 兄弟</span>'
+    +sibEditorHtml('card_'+id, arr, false)
+    +'<div class="card-ed-bar"><button type="button" class="card-ed-save" id="bsibsave_'+id+'" onclick="cardSibSave(\''+id+'\')">保存</button>'
+    +'<button type="button" class="card-ed-cancel" onclick="cardSibClose(\''+id+'\')">やめる</button>'
+    +'<span class="card-ed-st" id="bsibst_'+id+'"></span></div></div>';
+}
+function cardSibOpen(id){
+  var m = polFindMember(id), w = document.getElementById('bsibwrap_'+id); if(!m || !w) return;
+  if(detailOpenFor_(id)){ showToast('会員詳細で開いています。会員詳細を閉じてから直してください', true); return; }
+  _cardSibOrig[id] = JSON.parse(JSON.stringify(m.siblings || []));
+  w.innerHTML = sibCardEditHtml(id, m.siblings);
+  cardSibRenderState(id);
+}
+function cardSibRenderState(id, txt, color){
+  var el = document.getElementById('bsibst_'+id); if(!el) return;
+  if(txt){ el.textContent = txt; el.style.color = color || '#6b7280'; return; }
+  if(cardSibDirty_(id)){ el.textContent = '● 未保存の変更があります'; el.style.color = '#b45309'; }
+  else { el.textContent = ''; }
+}
+function cardSibSave(id){
+  var m = polFindMember(id); if(!m || !cardSibEl_(id)) return;
+  var btn = document.getElementById('bsibsave_'+id);
+  if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
+  m.siblings = sibRead('card_'+id) || [];
+  saveToCache();
+  cardSibRenderState(id, '保存中…');
+  saveOneStudentToGas(m).then(function(res){
+    // 届いたかは保存直後の照合（savedCheck の兄弟）で決める。照合を返さない古いGASのときは保存の成否だけで見る
+    var sc = res && res.savedCheck;
+    var ok = !!(res && res.success) && (!sc || sc.siblings === undefined || sibKey(sc.siblings) === sibKey(m.siblings));
+    if(btn){ btn.disabled = false; btn.textContent = '保存'; }
+    if(ok){
+      _cardSibOrig[id] = JSON.parse(JSON.stringify(m.siblings || []));
+      // 保存中に打ち足した分があれば閉じない（閉じると消える）。未保存の印を出して開いたままにする
+      if(cardSibEl_(id) && sibKey(sibRead('card_'+id)) !== sibKey(m.siblings)) cardSibRenderState(id);
+      else cardSibClose(id, true);
+    } else {
+      cardSibRenderState(id, '⚠ 保存できていません（この端末にだけあります。もう一度［保存］を押してください）', '#b91c1c');
+    }
+  });
+}
+function cardSibClose(id, force){
+  var btn = document.getElementById('bsibsave_'+id);
+  if(btn && btn.disabled){ showToast('兄弟を保存しています。終わってから閉じてください', true); return; }
+  var m = polFindMember(id);
+  if(!force && cardSibDirty_(id) && !confirm('兄弟の書きかけを捨てますか？（保存していない分は消えます）')) return;
+  // 保存できなかった中身が画面の生徒データに残っていたら、開いたときの中身に戻す
+  if(!force && m && _cardSibOrig[id] && sibKey(m.siblings) !== sibKey(_cardSibOrig[id])){ m.siblings = _cardSibOrig[id]; saveToCache(); }
+  delete _cardSibOrig[id];
+  var w = document.getElementById('bsibwrap_'+id);
+  if(w && m) w.innerHTML = sibCardViewHtml(m);
+}
+
+// --- 描き直しをまたぐ（いま画面にある入力欄から拾うだけ。印は残さない）---
+function cardEdCollect_(){
+  var k = { pol: null, sib: [] };
+  if(_polCardKey && cardPolEl_(_polCardKey)) k.pol = { id: _polCardKey, text: cardPolEl_(_polCardKey).value };
+  document.querySelectorAll('[id^="sibed_card_"]').forEach(function(ed){
+    var id = ed.id.replace(/^sibed_card_/, ''); k.sib.push({ id: id, rows: sibRead('card_'+id) || [] });
+  });
+  return k;
+}
+function cardEdRestore_(k){
+  if(!k) return;
+  if(k.pol){
+    var w = document.getElementById('bpolwrap_'+k.pol.id);
+    if(w){ w.innerHTML = polCardEditHtml(k.pol.id, k.pol.text); polRenderState(k.pol.id); }
+    else {
+      if(_polCardKey === k.pol.id) _polCardKey = '';
+      var mm = polFindMember(k.pol.id);
+      if(mm && normNlJs_(k.pol.text) !== normNlJs_(mm.policyMemo || '')) showToast('「'+(mm.name||'')+'」の指導方針の書きかけは保存されていません', true);
+    }
+  }
+  k.sib.forEach(function(x){
+    var w = document.getElementById('bsibwrap_'+x.id);
+    if(w){ w.innerHTML = sibCardEditHtml(x.id, x.rows); cardSibRenderState(x.id); }
+    else { delete _cardSibOrig[x.id]; }
+  });
 }
 
 function buildTaskRow(mid, idx){
@@ -13501,6 +13706,7 @@ function polFindMember(key) {
 function polGasUrl() { return getGasUrl(); }
 function polStudentName(key) { var m = polFindMember(key); return m ? (m.name || '') : ''; }
 function polLiveText(key) {
+  if (key && key === _polCardKey) { var c = cardPolEl_(key); if (c) return c.value; }   // 2026-12-17：面談カードの入力欄
   if (!key || key !== _polDetailKey) return null;
   var el = document.getElementById('dPolicyMemo');
   return el ? el.value : null;
@@ -13508,6 +13714,7 @@ function polLiveText(key) {
 // カーソル位置は「先頭から何文字目か」で覚えて戻す。
 // 末尾に飛ばすと、途中を直している最中に位置を見失う。
 function polApplyToScreen(key, text) {
+  if (key && key === _polCardKey && cardPolEl_(key)) { var c = cardPolEl_(key); var cs = c.selectionStart, ce = c.selectionEnd; c.value = text; try { c.setSelectionRange(Math.min(cs, text.length), Math.min(ce, text.length)); } catch (err) {} return; }
   if (key !== _polDetailKey) return;
   var el = document.getElementById('dPolicyMemo'); if (!el) return;
   var s = el.selectionStart, e = el.selectionEnd;
@@ -13515,11 +13722,12 @@ function polApplyToScreen(key, text) {
   try { el.setSelectionRange(Math.min(s, text.length), Math.min(e, text.length)); } catch (err) {}
 }
 function polIsFocused(key) {
+  if (key && key === _polCardKey && cardPolEl_(key)) return document.activeElement === cardPolEl_(key);
   if (key !== _polDetailKey) return false;
   return document.activeElement === document.getElementById('dPolicyMemo');
 }
-function polStateEl(key) { return (key === _polDetailKey) ? document.getElementById('dPolicyState') : null; }
-function polMsgEl(key)   { return (key === _polDetailKey) ? document.getElementById('dPolicyMsg')   : null; }
+function polStateEl(key) { if (key && key === _polCardKey && cardPolEl_(key)) return document.getElementById('bpolst_'+key); return (key === _polDetailKey) ? document.getElementById('dPolicyState') : null; }
+function polMsgEl(key)   { if (key && key === _polCardKey && cardPolEl_(key)) return document.getElementById('bpolmsg_'+key); return (key === _polDetailKey) ? document.getElementById('dPolicyMsg')   : null; }
 function polStore(key, text, updatedAt) {
   var m = polFindMember(key);
   if (m) { m.policyMemo = text; if (updatedAt) m.policyMemoAt = updatedAt; }
@@ -13604,7 +13812,11 @@ function polShowDiffChoice(key, sv, live) {
 function polOpenDetail(m) {
   _polDetailKey = (m && m.id) || '';
   if (!_polDetailKey) return;
-  var k = _polDetailKey;
+  polInitKey_(m);
+}
+// 出発点とサーバーの現在値を、その生徒のもので揃え直す（会員詳細と面談カードで同じもの・2026-12-17 に分けた）
+function polInitKey_(m) {
+  var k = (m && m.id) || ''; if (!k) return;
   var v = normNlJs_((m && m.policyMemo) || '');
   _polBase[k] = v;
   if (_polServer[k] == null) _polServer[k] = v;
