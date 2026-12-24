@@ -5429,6 +5429,7 @@ function smPostJson(url, fd, tries){
   });
 }
 function loadFromGas(){
+  loadSchoolDays();   // 2026-12-24：自動タスクの日付で休校日をよける
   var url=getGasUrl();
   if(!url){ showToast('設定でGAS URLを入力してください',true); switchTab('settings'); return; }
   var btn=document.getElementById('btnReload');
@@ -7959,7 +7960,7 @@ function buildBulkCard(m){
 // 判定は Class Board と同じ部品 CbLesson（class-board/cb_lesson_core.js）。会員管理に判定を写さない（川上さん 2026-12-10 11:12）。
 // データは既存の getClassBoardBootstrap を面談記録タブで1回だけ取る（GASは変えていない）。
 // 🚨 取れなかったら「読めませんでした」と出す。間違った日を出さない。
-// 🚨 通常期の休校日のデータは無い（Class Board も同じ）。祝日でも曜日どおりに出る（川上さん【質問E】ア）。
+// 2026-12-24：休校日の表（Class Board の休校日タブと同じ）を見て、休みの日を外す（川上さん。2026-12-10【質問E】ア「祝日でも曜日どおりに出る」は、表が無かったときの決まり）。
 var _nextLesson = { state: 'idle', data: null };   // idle | loading | ok | fail
 function loadNextLessonData(){
   if(_nextLesson.state === 'loading' || _nextLesson.state === 'ok') return;
@@ -7969,7 +7970,8 @@ function loadNextLessonData(){
   smFetchJson(url+'?action=getClassBoardBootstrap&_t='+Date.now(), 3).then(function(r){
     // 欠席振替・講習期間・自習・講習割付のどれか1つでも取れなかったら出さない（null＝取れなかった）
     if(!r || !r.success || !r.absenceRecords || !r.periods || !r.jishu || r.assignments === null) throw new Error('bootstrap');
-    _nextLesson.data = { periods: r.periods, assigns: r.assignments || [], jishu: r.jishu, absences: r.absenceRecords };
+    _nextLesson.data = { periods: r.periods, assigns: r.assignments || [], jishu: r.jishu, absences: r.absenceRecords,
+                         schoolDays: (r.schoolDays && r.schoolDays.length && CbLesson.schoolDayIndex) ? CbLesson.schoolDayIndex(r.schoolDays) : null };
     _nextLesson.state = 'ok';
   }).catch(function(){ _nextLesson.state = 'fail'; }).then(renderNextLessonRows);
 }
@@ -7985,10 +7987,10 @@ function nextLessonRowHtml(m){
     return lab+'<span class="bi-faint">'+(_nextLesson.state === 'fail' ? '次の授業を読めませんでした（授業の予定の読み込みに失敗）' : '読み込み中…')+'</span>';
   var mine = function(r){ return jsRowIsFor_(r, m); };   // 自習・欠席振替・講習割付は同じ形（studentId / studentName）
   var d = { periods: _nextLesson.data.periods, assigns: _nextLesson.data.assigns, jishu: _nextLesson.data.jishu,
-            absences: _nextLesson.data.absences, isMineAssign: mine, isMineJishu: mine, isMineAbs: mine };
+            absences: _nextLesson.data.absences, schoolDays: _nextLesson.data.schoolDays, isMineAssign: mine, isMineJishu: mine, isMineAbs: mine };
   var today = CbLesson.isoOf(new Date());
   var list = CbLesson.upcoming(m, today, { after: false, online: true, count: 2 }, d);
-  var note = '<span class="bi-faint">（祝日・休校日は見ていません）</span>';
+  var note = _nextLesson.data.schoolDays ? '' : '<span class="bi-faint">（休校日を読めていません）</span>';
   if(!list.length) return lab+'<span class="bi-faint">見つかりません（この先60日に受講コマ・自習・振替なし）</span>';
   var items = list.map(function(x){
     var dt = new Date(x.date+'T00:00:00');
@@ -10108,34 +10110,38 @@ var CLASSROOM_DAYS = {
 };
 var DEFAULT_WORK_DAYS = [1,2,3,4,5,6]; // 不明な教室はすべて
 
-// アポ日時を考慮した期限計算（13時ルール）
-// アポが13:00以降 → 当日が出勤日なら当日を準備期日にOK
-// アポが13:00より前（午前） → 前日以前の直近出勤日を期日にする
-function calcTaskDueDate(apoDt, classroom){
-  if(!apoDt) return new Date();
-  var workDays = CLASSROOM_DAYS[classroom] || DEFAULT_WORK_DAYS;
-  var today = new Date(); today.setHours(0,0,0,0);
-
-  var apoHour = apoDt.getHours() + apoDt.getMinutes()/60;
-  var apoDay = apoDt.getDay();
-  var apoDate = new Date(apoDt); apoDate.setHours(0,0,0,0);
-
-  // アポが13:00以降 かつ 当日が出勤日 → 当日を準備期日にOK
-  if(apoHour >= 13 && workDays.indexOf(apoDay) >= 0){
-    return apoDate;
-  }
-
-  // それ以外（午前アポ or 非出勤日）→ アポ前日以前の直近出勤日
-  // ※ 過去日（今日より前）でも遡って探す（アポが今日・明日の場合も含む）
-  var cur = new Date(apoDate);
-  cur.setDate(cur.getDate() - 1);
-  var limit = 14; // 最大14日遡る
-  while(limit-- > 0){
-    if(workDays.indexOf(cur.getDay()) >= 0) return new Date(cur);
-    cur.setDate(cur.getDate() - 1);
-  }
-  // 見つからなければ今日
-  return new Date(today);
+// ===== 自動タスクを入れてよい日（2026-12-24 川上さん） =====
+// 「北久里浜は前日の木曜が授業だから木曜に準備。久里浜は木曜に塾が無いから水曜に準備」＝上の CLASSROOM_DAYS（塾の曜日）
+// ＋ 休校日の表（会員管理のスプレッドシート「休校日」。Class Board の休校日タブと同じもの）で塾が休みの日は外す。
+// 判定は共通の部品 cb_lesson_core.js の isOpen を使う（ここに写さない）。表が読めないときは、今までどおり曜日だけで決める。
+var _schoolDayIdx = null;
+function loadSchoolDays(){
+  var url = getGasUrl();
+  if(!url || typeof CbLesson === 'undefined' || !CbLesson.schoolDayIndex) return;
+  smFetchJson(url+'?action=getSchoolDays&_t='+Date.now(), 3).then(function(r){
+    if(r && r.success && r.days) _schoolDayIdx = CbLesson.schoolDayIndex(r.days);
+  }).catch(function(e){ console.warn('[休校日] 読めませんでした。自動タスクの日付は曜日だけで決めます', e); });
+}
+function isTaskDay(d, classroom){
+  if((CLASSROOM_DAYS[classroom] || DEFAULT_WORK_DAYS).indexOf(d.getDay()) < 0) return false;
+  return !_schoolDayIdx || CbLesson.isOpen(_schoolDayIdx, classroom, dateToStr(d), 'juku');
+}
+// その日より前（inclusive=true ならその日も）で、いちばん近い授業日。30日さかのぼっても無ければ null
+function prevTaskDay(d, classroom, inclusive){
+  var c = new Date(d); c.setHours(0,0,0,0);
+  if(!inclusive) c.setDate(c.getDate()-1);
+  for(var i=0; i<30; i++){ if(isTaskDay(c, classroom)) return c; c.setDate(c.getDate()-1); }
+  return null;
+}
+// 授業が無い日に当たった期日を直す：前の授業日。もう過ぎていれば次の授業日
+function fitTaskDay(dateStr, time, classroom){
+  var d = new Date(dateStr+'T00:00:00');
+  if(isNaN(d) || isTaskDay(d, classroom)) return dateStr;
+  var p = prevTaskDay(d, classroom, true), at = p && new Date(dateToStr(p)+'T'+(time||'23:59')+':00');
+  if(at && at > new Date()) return dateToStr(p);
+  var n = new Date(); n.setHours(0,0,0,0); if(n < d) n = new Date(d);
+  for(var i=0; i<30; i++){ if(isTaskDay(n, classroom)) return dateToStr(n); n.setDate(n.getDate()+1); }
+  return dateStr;
 }
 
 function dateToStr(d){
@@ -10474,14 +10480,8 @@ function fireIqTaskTrigger(trigger, apoDtStr, apoTimeStr, classroom, studentName
         }
       } else {
         // 未来日アポ: アポ前日以前の直近勤務日を取得（常にアポ当日は含まない）
-        var workDays2 = CLASSROOM_DAYS[classroom] || DEFAULT_WORK_DAYS;
-        var prevWork = new Date(apoDt); prevWork.setHours(0,0,0,0);
-        prevWork.setDate(prevWork.getDate() - 1); // アポ前日から遡る
-        var lim2 = 14;
-        while(lim2-- > 0){
-          if(workDays2.indexOf(prevWork.getDay()) >= 0) break;
-          prevWork.setDate(prevWork.getDate() - 1);
-        }
+        // 2026-12-24：曜日に加えて休校日もよける
+        var prevWork = prevTaskDay(apoDt, classroom, false) || new Date(apoDt);
         var readyDeadline = new Date(prevWork);
         readyDeadline.setHours(13, 0, 0, 0);
         if(readyDeadline > now){
@@ -10531,6 +10531,10 @@ function fireIqTaskTrigger(trigger, apoDtStr, apoTimeStr, classroom, studentName
 
     // 時間指定
     var dueTime = tmpl.dueTime || 'apo';
+    // 2026-12-24 川上さん【質問C】ア：授業が無い日に当たったら前の授業日（過ぎていれば次の授業日）。アポ当日と準備は対象外（自前で決めている）
+    if(due && otype !== 'apo' && otype !== 'ready' && due.indexOf('T') === -1){
+      due = fitTaskDay(due, dueTime !== 'apo' ? dueTime : '', classroom);
+    }
     if(dueTime !== 'apo' && due && due.indexOf('T') === -1){
       due = due + 'T' + dueTime;
     } else if(dueTime === 'apo' && apoDt && (otype==='before'||otype==='after'||otype==='weekday')){
