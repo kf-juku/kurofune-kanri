@@ -2569,7 +2569,7 @@ function switchTab(tab){
     if(s) s.classList.toggle('active',t===tab);
     if(b) b.classList.toggle('active',t===tab);
   });
-  if(tab==='tasks') renderTasks();
+  if(tab==='tasks'){ renderTasks(); loadTmOpen(); }
   if(tab==='inquiry') renderInquiry();
   if(tab==='settings') onSettingsTabShow();
   if(tab==='stats') renderStats();
@@ -5055,6 +5055,7 @@ function bulkDeleteTasks(){
   });
   saveIqTasks();
   _iqDeletedTaskIds.forEach(function(tid){ deleteOneIqTaskFromGas(tid); });
+  keys.forEach(function(key){ deleteIqTaskFromGas(key.split(':').slice(1).join(':').split('/').pop()); });   // タスクマネージャーからも消す（1件ずつの削除と同じ）
   var _changedM=Object.keys(_affected).map(function(id){ return _members.find(function(x){ return x.id===id; }); }).filter(Boolean);
   saveToCache(); if(_changedM.length) updateManyStudentsToGas(_changedM);
   _bulkSelectedTasks = {};
@@ -5091,13 +5092,13 @@ function renderTasks(){
   // 会員の面談約束事（interviews の isTask:true かつ未完了）
   (_members||[]).forEach(function(m){
     (m.interviews||[]).forEach(function(r){
-      if(r.isTask && (!r.taskDone || _showDoneTasks)){
+      if(r.isTask && (taskOpen_(r) || _showDoneTasks)){
         items.push({ r:r, name:m.name||'', memberId:m.id, type:'interview' });
       }
     });
     // 会員の授業メモタスク（memos の isTask:true かつ未完了）
     (m.memos||[]).forEach(function(r){
-      if(r.isTask && (!r.taskDone || _showDoneTasks)){
+      if(r.isTask && (taskOpen_(r) || _showDoneTasks)){
         items.push({ r:r, name:m.name||'', memberId:m.id, type:'memo' });
       }
     });
@@ -5105,7 +5106,7 @@ function renderTasks(){
 
   // 問い合わせタスク（_iqTasks）
   (_iqTasks||[]).forEach(function(r){
-    if(!r.taskDone || _showDoneTasks)
+    if(taskOpen_(r) || _showDoneTasks)
     items.push({ r:r, name:r.studentName||'（未紐付け）', type:'iq' });
   });
 
@@ -5266,6 +5267,7 @@ function deleteMemoTask(memberId, taskId){
     var m=_members.filter(function(m){ return m.id===memberId; })[0];
     if(!m) return;
     m.memos=(m.memos||[]).filter(function(r){ return r.id!==taskId; });
+    deleteIqTaskFromGas(taskId);
     saveToCache(); saveOneStudentToGas(m); renderTasks();
     showToast('削除しました');
   });
@@ -5429,7 +5431,7 @@ function smPostJson(url, fd, tries){
   });
 }
 function loadFromGas(){
-  loadSchoolDays();   // 2026-12-24：自動タスクの日付で休校日をよける
+  loadTmOpen(true);   // 休校日の表（自動タスクの日付）とタスクマネージャーの未完了の一覧
   var url=getGasUrl();
   if(!url){ showToast('設定でGAS URLを入力してください',true); switchTab('settings'); return; }
   var btn=document.getElementById('btnReload');
@@ -9052,7 +9054,7 @@ function loadInquiriesFromGas(callback){
           try{ localStorage.setItem('sm_iq_tasks', JSON.stringify(_iqTasks)); }catch(e){}
         }
         renderInquiry();
-        renderTasks();
+        renderTasks(); loadTmOpen();
         if(callback) callback(true);
       } else {
         if(callback) callback(false);
@@ -9491,6 +9493,7 @@ function onIqTrialChange(id, idx){
   // タスク生成は saveIqCard 内の prevTrials 比較に一本化（ここで呼ぶと二重生成になる）
   if(!done){
     clearTrialApoWarning(id, idx);
+    askDropApoTasks_(id, 'trial_ready', idx);
   }
   saveIqCard(id, true);
 }
@@ -9543,7 +9546,7 @@ function onIqClassDoneChange(id, num){
   var cbEl   = document.getElementById('iqe_c'+num+'done_'+id);
   var dateEl = document.getElementById('iqe_c'+num+'date_'+id);
   var komaEl = document.getElementById('iqe_c'+num+'koma_'+id);
-  if(!cbEl || !cbEl.checked) { saveIqCard(id, true); return; }
+  if(!cbEl || !cbEl.checked) { askDropApoTasks_(id, num===1 ? 'class1_ready' : 'class2_ready'); saveIqCard(id, true); return; }
   // バリデーション
   if(!dateEl || !dateEl.value){
     cbEl.checked = false;
@@ -9866,13 +9869,15 @@ function _removeAutoTasksByTrigger(m, trg){
   ['memos','interviews'].forEach(function(key){
     if(!m[key]) return;
     m[key] = m[key].filter(function(r){
-      return !(r && r.isTask && !r.taskDone && (r.trigger||'')===trg);
+      if(!(r && r.isTask && (r.trigger||'')===trg && taskOpen_(r))) return true;
+      deleteIqTaskFromGas(r.id);   // タスクマネージャー・Class Board からも消す（2026-12-25。前は残っていた）
+      return false;
     });
   });
   // 未紐付けの iqTasks（同トリガー・同名・未完了）も削除し、GASからも消す
   var removed=[];
   _iqTasks = (_iqTasks||[]).filter(function(t){
-    if(t && !t.taskDone && (t.trigger||'')===trg && (t.studentName||'')===(m.name||'')){ removed.push(t); return false; }
+    if(taskOpen_(t) && (t.trigger||'')===trg && (t.studentName||'')===(m.name||'')){ removed.push(t); return false; }
     return true;
   });
   if(removed.length){
@@ -9997,6 +10002,7 @@ function onIqCardStepChange(id, step){
       }
     } else {
       clearApoWarning(id, 'report');
+      askDropApoTasks_(id, 'report_ready');
     }
     saveIqCard(id, true);
     return;
@@ -10051,6 +10057,7 @@ function onIqCardStepChange(id, step){
     }
   } else if(step===1 && !done){
     clearApoWarning(id, 'visit');
+    askDropApoTasks_(id, 'visit_ready');
   }
 
   // タスク発火はモーダルの「会員登録する」ボタン押下時に移動（confirmEnroll内）
@@ -10209,7 +10216,90 @@ function dueOrToday(due){
   return d;
 }
 
-// タスクマネージャーにタスクを送信（GETリクエスト・file://対応）
+// ===== タスクマネージャーとのやりとり（2026-12-25 川上さん「徹底的に動作チェックして」で直した） =====
+// 送る：1件ずつ順番に送り、返事を確かめる。届かないものは端末に残し、30秒ごとと次に開いたときに送り直す
+//       （前は返事を見ない送り方で、届かなくても分からなかった）
+// 見る：タスクを完了するのは Class Board とタスクマネージャー。会員管理は「未完了か」をタスクマネージャーの一覧で決める
+//       （前は会員管理の中だけで見ていたので、完了しても未完了のまま残り、2回目の休会などでタスクが出なかった）
+var _tmOpen = null;      // { at:取り始めた時刻, by:{ id: 未完了のタスク } }。取れるまでは null＝会員管理の記録だけで決める
+var _tmOpenAt = 0, _tmBusy = false, _tmTimer = null;
+function tmOps_(){ try{ return JSON.parse(localStorage.getItem('sm_tm_queue')||'[]'); }catch(e){ return []; } }
+function tmSetOps_(a){ try{ localStorage.setItem('sm_tm_queue', JSON.stringify(a)); }catch(e){} }
+function tmQueue_(op){
+  op.key = op.k + op.id + '_' + Date.now() + Math.random();
+  var a = tmOps_();
+  if(op.k === 'move') a = a.filter(function(o){ return !(o.k === 'move' && o.id === op.id && !o.sending); });   // 日付を続けて直したら最後のものだけ
+  a.push(op); tmSetOps_(a); tmFlush_();
+}
+function tmGet_(q){ return smFetchJson(getTaskGasUrl() + '?' + q + '&_t=' + Date.now(), 1); }
+function tmSave_(task, only){
+  return tmGet_('action=saveTask&task=' + encodeURIComponent(JSON.stringify(task)) + (only ? '&updateOnly=1' : ''));
+}
+function tmSend_(op){
+  if(op.k === 'del'){
+    // 消す直前に今の状態を見る。完了ずみなら、タスクもカレンダーの予定も記録として残す（2026-06-14・07-21 川上さんの決まり）
+    return tmGet_('action=getAll').then(function(r){
+      if(!r || !r.tasks) return r;
+      var t = r.tasks.filter(function(x){ return x.id === op.id; })[0];
+      if(!t || t.status === 'done') return { success:true };
+      return tmGet_('action=deleteTask&id=' + encodeURIComponent(op.id)).then(function(q){ return (q && /not found/i.test(String(q.error||''))) ? { success:true } : q; });
+    });
+  }
+  if(op.k === 'save'){
+    if(!op.tries) return tmSave_(op.task);
+    // 送り直し：返事だけ落ちていて、もう届いていることがある。完了ずみのものを未完了に戻さないよう、無いときだけ送る
+    return tmGet_('action=getAll').then(function(r){
+      if(!r || !r.tasks) return r;
+      return r.tasks.some(function(t){ return t.id === op.id; }) ? { success:true } : tmSave_(op.task);
+    });
+  }
+  // move：今の中身を取り、日付・時刻・教室だけ変えて書く（先生が直したメモや担当を消さない）。完了・削除ずみなら何もしない
+  return tmGet_('action=getTasksForClassBoard').then(function(r){
+    if(!r || !r.tasks) return r;
+    var t = r.tasks.filter(function(x){ return x.id === op.id; })[0];
+    if(!t) return { success:true };
+    var d = String(op.due).split('T');
+    return tmSave_(Object.assign({}, t, { dueDate:d[0], dueTime:d[1]||'', classroom:op.classroom||t.classroom, updatedAt:new Date().toISOString() }), true);
+  });
+}
+function tmFlush_(){
+  if(_tmBusy || !getTaskGasUrl()) return;
+  var op = tmOps_()[0]; if(!op) return;
+  _tmBusy = true; clearTimeout(_tmTimer);
+  tmSetOps_(tmOps_().map(function(o){ if(o.key === op.key) o.sending = 1; return o; }));
+  tmSend_(op).then(function(r){ if(!r || r.success !== true) throw new Error((r && r.error) || '返事がありません'); return true; })
+    .catch(function(e){ console.warn('[タスク送信] 失敗:', e); return false; })
+    .then(function(done){
+      _tmBusy = false;
+      if(done){ if(op.k !== 'del') _tmMade[op.id] = Date.now(); tmSetOps_(tmOps_().filter(function(o){ return o.key !== op.key; })); tmFlush_(); return; }
+      op.tries = (op.tries||0) + 1;
+      tmSetOps_(tmOps_().map(function(o){ if(o.key === op.key){ o.tries = op.tries; delete o.sending; } return o; }));
+      if(op.tries >= 2) showToast('⚠️ タスク' + tmOps_().length + '件がまだタスクマネージャーに届いていません。自動で送り直します', true);
+      _tmTimer = setTimeout(tmFlush_, op.tries < 3 ? 3000 : 30000);
+    });
+}
+// タスクマネージャーの未完了の一覧を取る（1分に1回まで）。休校日の表も一緒に取り直す（開きっぱなしの画面でも、その日だけの変更が効くように）
+function loadTmOpen(force){
+  tmFlush_();
+  if(!force && Date.now() - _tmOpenAt < 60000) return;
+  _tmOpenAt = Date.now(); loadSchoolDays();
+  if(!getTaskGasUrl()) return;
+  var at = Date.now();
+  smFetchJson(getTaskGasUrl() + '?action=getTasksForClassBoard&_t=' + Date.now(), 3).then(function(r){
+    if(!r || !r.success || !Array.isArray(r.tasks)) return;
+    var by = {}; r.tasks.forEach(function(t){ by[t.id] = t; });
+    _tmOpen = { at:at, by:by }; renderTasks();
+  }).catch(function(e){ console.warn('[タスク] 未完了の一覧を読めませんでした', e); });
+}
+// 未完了か。一覧を取ったあとに作ったもの・まだ送れていないものは、一覧に無くても未完了とみなす
+function taskOpen_(r){
+  if(!r || r.taskDone) return false;
+  if(!_tmOpen || !(r.trigger || r.label) || _tmOpen.by[r.id]) return true;
+  var made = +((String(r.id).match(/\d{13}/)||[])[0] || 0);   // IDに作った時刻が入っている。2分は、ほかの端末が送っている途中の分
+  return made > _tmOpen.at - 120000 || _tmMade[r.id] > _tmOpen.at || tmOps_().some(function(o){ return o.id === r.id; });
+}
+
+// タスクマネージャーにタスクを送信
 function postTaskToManager(title, memo, dueDate, category, sourceLabel, fixedId, studentName, classroom, taskType){
   var url = getTaskGasUrl();
   if(!url) return;
@@ -10227,12 +10317,8 @@ function postTaskToManager(title, memo, dueDate, category, sourceLabel, fixedId,
     createdBy: '会員管理システム',
     assignee: studentName||''
   };
-  // GETパラメータにJSONを乗せてno-corsで送信（file://環境対応）
-  var getUrl = url
-    + '?action=saveTask'
-    + '&task=' + encodeURIComponent(JSON.stringify(task));
-  fetch(getUrl, { method:'GET', mode:'no-cors' })
-    .catch(function(){ /* サイレント失敗 */ });
+  _tmMade[id] = Date.now();
+  tmQueue_({ k:'save', id:id, task:task });
 }
 
 // IQタスクの完了状態をGASに同期（saveTask action）
@@ -10253,20 +10339,44 @@ function syncIqTaskStatusToGas(task){
   fetch(getUrl, { method:'GET', mode:'no-cors' }).catch(function(){});
 }
 
-// IQタスクをGASから削除
+// アポが無くなったとき、残っている未完了のタスクを消すか聞く（2026-12-25 川上さん【質問A】ア）
+var APO_TRIGGERS_IQ = ['visit_ready','trial_ready','report_ready','class1_ready','class2_ready'];
+function apoTasks_(name, triggers, trialIdx){
+  var no = trialIdx === undefined ? '' : '①②③④⑤⑥⑦⑧⑨⑩'.charAt(trialIdx), out = [];
+  var hit = function(r){ return r && r.isTask && triggers.indexOf(r.trigger||'') >= 0 && (!no || String(r.tmplTitle||'').indexOf(no) >= 0) && taskOpen_(r); };
+  if(!name) return out;
+  (_iqTasks||[]).forEach(function(r){ if((r.studentName||'') === name && hit(r)) out.push({ r:r }); });
+  (_members||[]).forEach(function(m){ if(m.name === name) (m.memos||[]).forEach(function(r){ if(hit(r)) out.push({ r:r, m:m }); }); });
+  return out;
+}
+function apoTaskLines_(list){
+  return list.map(function(x){ return '・' + String(x.r.content||'').split('\n')[0] + '　' + formatDueDisplay(x.r.due); }).join('\n');
+}
+function apoTasksDelete_(list){
+  var ms = [];
+  list.forEach(function(x){
+    if(x.m){ x.m.memos = x.m.memos.filter(function(r){ return r.id !== x.r.id; }); if(ms.indexOf(x.m) < 0) ms.push(x.m); }
+    else { _iqTasks = _iqTasks.filter(function(r){ return r.id !== x.r.id; }); deleteOneIqTaskFromGas(x.r.id); }
+    deleteIqTaskFromGas(x.r.id);   // タスクマネージャー → Class Board・カレンダーからも消える
+  });
+  saveIqTasks(); if(ms.length){ saveToCache(); ms.forEach(function(m){ saveOneStudentToGas(m); }); }
+  renderTasks();
+}
+function askDropApoTasks_(iqId, trigger, trialIdx){
+  var iq = _inquiries.find(function(x){ return x.id === iqId; });
+  var list = iq ? apoTasks_(iq.name, [trigger], trialIdx) : [];
+  if(!list.length) return;
+  if(confirm('チェックを外しました。このアポのタスクが ' + list.length + '件残っています。\n\n' + apoTaskLines_(list) + '\n\n消しますか？（Class Board とカレンダーからも消えます）\nOK＝消す　キャンセル＝残す')){
+    apoTasksDelete_(list); showToast('タスクを' + list.length + '件消しました');
+  }
+}
+// タスクマネージャーから削除。完了ずみのものは記録として残す
 function deleteIqTaskFromGas(taskId){
-  var url = getTaskGasUrl();
-  if(!url || !taskId) return;
-  var getUrl = url + '?action=deleteTask&id=' + encodeURIComponent(taskId);
-  fetch(getUrl, { method:'GET', mode:'no-cors' }).catch(function(){});
+  if(!getTaskGasUrl() || !taskId) return;
+  if(_tmOpen && !_tmOpen.by[taskId] && !tmOps_().some(function(o){ return o.id === taskId; }) && !_tmMade[taskId]) return;
+  tmQueue_({ k:'del', id:taskId });
 }
-// 会員紐付きタスクをGASから削除
-function deleteMemberTaskFromGas(taskId){
-  var url = getTaskGasUrl();
-  if(!url || !taskId) return;
-  var getUrl = url + '?action=deleteTask&id=' + encodeURIComponent(taskId);
-  fetch(getUrl, { method:'GET', mode:'no-cors' }).catch(function(){});
-}
+var _tmMade = {};   // この画面を開いてから送ったもの（一覧を取り直す前でも消せるように）
 // 会員紐付きタスクを削除
 function deleteMemberTask(memberId, taskId, type){
   var m = (_members||[]).filter(function(m){ return m.id===memberId; })[0];
@@ -10276,7 +10386,7 @@ function deleteMemberTask(memberId, taskId, type){
   if(idx===-1) return;
   arr.splice(idx, 1);
   saveToCache(); saveOneStudentToGas(m);
-  deleteMemberTaskFromGas(taskId);
+  deleteIqTaskFromGas(taskId);
   renderTasks();
   showToast('タスクを削除しました');
 }
@@ -10557,42 +10667,34 @@ function fireIqTaskTrigger(trigger, apoDtStr, apoTimeStr, classroom, studentName
     var readingMemo = studentReading ? 'よみ：' + studentReading : '';
     var today = dateToStr(new Date());
 
-    // ① 重複チェック: 同じトリガー・同じオフセット・同じ生徒・同じアポ日の未完了タスクがあればスキップ
-    // trial_ready はアポ日ごとに別タスクを作るため apoDate もキーに含める
-    var alreadyExists = false;
+    // ① 同じトリガー・同じ生徒・同じ題名の未完了タスクがあれば、新しく作らない（体験は題名の①②で別のものと分かる）。
+    //    アポの日時・教室が変わっていたら、そのタスクの日付を動かす（2026-12-25。前は動かず、変える前の日のまま残っていた）
+    var exist = null, existM = null;
     var offsetKey = String(tmpl.offsetDays);
-    // trial_ready は「日付＋開始時刻」の組み合わせで一意に識別（同日2コマ体験に対応）
     var apoDateTimeKey = apoDtStr ? (apoDtStr + 'T' + (apoTimeStr||'')) : '';
-    // _iqTasks（未紐付け）の重複チェック
-    if((_iqTasks||[]).some(function(t){
-      if(t.taskDone) return false;
-      if((t.trigger||'') !== trigger) return false;
-      if((t.studentName||'') !== (studentName||'')) return false;
-      if(trigger === 'trial_ready'){
-        // 体験は「アポ日時＋オフセット」の組み合わせで一意判定
-        return (t.apoDateTime||'') === apoDateTimeKey
-          && String(t.offsetKey||t.offsetDays||'') === offsetKey
-          && (t.tmplTitle||t.content||'') === resolvedTitle;
-      }
-      return String(t.offsetKey||t.offsetDays||'') === offsetKey
-        && (t.tmplTitle||t.content||'') === resolvedTitle;
-    })){ alreadyExists = true; }
-    // 会員memos（紐付き）の重複チェック
-    if(!alreadyExists && studentName){
-      var chkM2 = (_members||[]).filter(function(m){ return m.name === studentName; })[0];
-      if(chkM2 && (chkM2.memos||[]).some(function(r){
-        if(!r.isTask || r.taskDone) return false;
-        if((r.trigger||'') !== trigger) return false;
-        if(trigger === 'trial_ready'){
-          return (r.apoDateTime||'') === apoDateTimeKey
-            && String(r.offsetKey||r.offsetDays||'') === offsetKey
-            && (r.tmplTitle||'') === resolvedTitle;
-        }
-        return String(r.offsetKey||r.offsetDays||'') === offsetKey
-          && (r.tmplTitle||'') === resolvedTitle;
-      })){ alreadyExists = true; }
+    var sameTask = function(t){
+      return taskOpen_(t) && (t.trigger||'') === trigger && String(t.offsetKey||t.offsetDays||'') === offsetKey && (t.tmplTitle||t.content||'') === resolvedTitle;
+    };
+    exist = (_iqTasks||[]).filter(function(t){ return (t.studentName||'') === (studentName||'') && sameTask(t); })[0];
+    if(!exist && studentName){
+      existM = (_members||[]).filter(function(m){ return m.name === studentName; })[0];
+      exist = existM && (existM.memos||[]).filter(function(r){ return r.isTask && sameTask(r); })[0];
     }
-    if(alreadyExists){ return; /* 重複スキップ */ }
+    if(exist){
+      if(/^enrolled_/.test(trigger) || ((exist.apoDateTime||'') === apoDateTimeKey && (!exist.classroom || exist.classroom === classroom))) return;   // 同じもの＝何もしない
+      if(apoDt && apoDt < new Date() && dateToStr(apoDt) !== today) return;   // 過ぎた日には動かさない（打ちかけの日付・あとからの記録）
+      exist.due = due || ''; exist.apoDateTime = apoDateTimeKey;
+      if(existM){ saveToCache(); saveOneStudentToGas(existM); }
+      else {
+        if(apoDt) exist.apoTime = dateToStr(apoDt) + 'T' + ('0'+apoDt.getHours()).slice(-2) + ':' + ('0'+apoDt.getMinutes()).slice(-2);
+        exist.classroom = classroom || exist.classroom || '';
+        saveIqTasks(); saveOneIqTaskToGas(exist);
+      }
+      tmQueue_({ k:'move', id:exist.id, due:exist.due, classroom:classroom||'' });
+      renderTasks();
+      showToast('📋 タスクの日付を変更: ' + title + '　' + formatDueDisplay(exist.due));
+      return;
+    }
 
     // ② 会員管理タスク一覧に追加（生徒名で照合、未紐付けはiqTasksへ）
     var matched = studentName ? (_members||[]).filter(function(m){ return m.name === studentName; }) : [];
@@ -10896,6 +10998,8 @@ function saveIqCard(id, skipRender){
     time: rtimeEl ? rtimeEl.value : ''
   };
   var wasEnrolled = iq.enrolledToMember;
+  var prevCls = iq._prevCls === undefined ? iq.classroom : iq._prevCls;
+  var oldSteps = iq._prevSteps || iq.steps || {}, oldReport = iq._prevReport || iq.report || {};   // 前の状態の控えが無い古い問い合わせは、保存ずみの中身と比べる
   iq.name      = (document.getElementById('iqe_name_'+id).value||'').trim();
   iq.reading   = (document.getElementById('iqe_reading_'+id) ? document.getElementById('iqe_reading_'+id).value : '') || '';
   // 2026-10-19 川上さん指示：姓。名前（よみ）の頭と合わないときは姓だけ保存しない（前の値のまま）。ほかの欄は保存する
@@ -10935,17 +11039,19 @@ function saveIqCard(id, skipRender){
   // 日時入力完了によるタスク生成チェック
   if(skipRender){
     // 来訪: チェック済みかつ日付・時刻が揃ったときにタスク生成
+    // 2026-12-25：チェックしたあとで日付・時刻・教室を変えたときも呼ぶ（未完了のタスクの日付が動く。変わっていなければ何もしない）
+    var apoMoved = function(p, c){ return p.date !== c.date || p.time !== c.time || (prevCls||'') !== (iq.classroom||''); };
     if(steps.visit.done && steps.visit.date && steps.visit.time){
-      var prevVisit = (iq._prevSteps && iq._prevSteps.visit) || {};
-      if(!prevVisit.done || !prevVisit.date || !prevVisit.time){
+      var prevVisit = oldSteps.visit || {};
+      if(!prevVisit.done || apoMoved(prevVisit, steps.visit)){
         clearApoWarning(id, 'visit');
         fireIqTaskTrigger('visit_ready', steps.visit.date, steps.visit.time, iq.classroom||'', iq.name||'', '', undefined, iq.grade||'', iq.reading||'');
       }
     }
     // 報告: チェック済みかつ日付・時刻が揃ったとき
     if(report.done && report.date && report.time){
-      var prevReport = (iq._prevReport) || {};
-      if(!prevReport.done || !prevReport.date || !prevReport.time){
+      var prevReport = oldReport;
+      if(!prevReport.done || apoMoved(prevReport, report)){
         clearApoWarning(id, 'report');
         fireIqTaskTrigger('report_ready', report.date, report.time, iq.classroom||'', iq.name||'', '', undefined, iq.grade||'', iq.reading||'');
       }
@@ -10961,8 +11067,7 @@ function saveIqCard(id, skipRender){
           if(!prev) return;
           // 「done が false→true に変わった」または「初めて日付・時刻が揃った」ときのみタスク生成
           var prevDone = !!prev.done;
-          var prevHasDt = !!(prev.date && prev.time);
-          if(!prevDone || !prevHasDt){
+          if(!prevDone || apoMoved(prev, t)){
             clearTrialApoWarning(id, i);
             fireIqTaskTrigger('trial_ready', t.date, t.time, iq.classroom||'', iq.name||'', [t.subject, t.note].filter(Boolean).join(' / '), i, iq.grade||'', iq.reading||'');
           }
@@ -10974,12 +11079,12 @@ function saveIqCard(id, skipRender){
     // 前回状態を保存
     iq._prevSteps  = JSON.parse(JSON.stringify(steps));
     iq._prevReport = JSON.parse(JSON.stringify(report));
-    iq._prevTrials = JSON.parse(JSON.stringify(iq.trials));
+    iq._prevTrials = JSON.parse(JSON.stringify(iq.trials)); iq._prevCls = iq.classroom;
   } else {
     // skipRender=false（通常保存）でも _prevSteps を必ず更新（タスク二重生成防止）
     iq._prevSteps  = JSON.parse(JSON.stringify(steps));
     iq._prevReport = JSON.parse(JSON.stringify(report));
-    iq._prevTrials = JSON.parse(JSON.stringify(iq.trials));
+    iq._prevTrials = JSON.parse(JSON.stringify(iq.trials)); iq._prevCls = iq.classroom;
   }
   saveInquiriesToCache();
   saveOneInquiryToGas(iq);   // 2026-08-21 差分保存：編集した1件だけ送る（照合は1.2秒デバウンス）
@@ -10992,7 +11097,11 @@ function saveIqCard(id, skipRender){
 }
 
 function deleteInquiry(id){
+  var _delIq = _inquiries.find(function(x){ return x.id===id; }) || {};
+  // 会員登録ずみの問い合わせの片づけでは、タスクに触らない（初回授業などはこれから使う）
+  var _delTasks = _delIq.enrolledToMember ? [] : apoTasks_(_delIq.name, APO_TRIGGERS_IQ);
   if(!confirm('この問い合わせを削除しますか？')) return;
+  if(_delTasks.length && confirm('この問い合わせのタスクが ' + _delTasks.length + '件残っています。\n\n' + apoTaskLines_(_delTasks) + '\n\nタスクも消しますか？（Class Board とカレンダーからも消えます）\nOK＝消す　キャンセル＝残す')) apoTasksDelete_(_delTasks);
   var _delName = (_inquiries.find(function(x){ return x.id===id; })||{}).name || '';
   // 2026-08-21：直前の保存が仕掛けた「サーバー照合」タイマーを必ず止める。
   //   止めないと、削除の1.2秒後に照合が走って「サーバーに見つかりません」の赤モーダルが出る。
